@@ -17,9 +17,8 @@ __device__ float clamp_value(float value, float low, float high) {
     return fminf(high, fmaxf(low, value));
 }
 
-__device__ float density_sample(std::size_t i, const float *m_density_r, const float *m_density_g,
-                                const float *m_density_b) {
-    const float density = fmaxf(m_density_r[i], fmaxf(m_density_g[i], m_density_b[i]));
+__device__ float density_sample(std::size_t i, const float *m_density_b) {
+    const float density = m_density_b[i];
     return clamp_value(density, 0.f, 1.f);
 }
 
@@ -47,7 +46,6 @@ __global__ void calc_vel_kernel(const float *m_noise, float *m_u_velocity, float
 
 __global__ void advect_vel_kernel(const float *m_u_velocity_prev, const float *m_v_velocity_prev,
                                   float *m_u_velocity, float *m_v_velocity,
-                                  const float *m_density_r, const float *m_density_g,
                                   const float *m_density_b, float m_vel_decay, float m_drift,
                                   float m_buoyancy, float dt, std::size_t m_width,
                                   std::size_t m_height) {
@@ -111,8 +109,8 @@ __global__ void advect_vel_kernel(const float *m_u_velocity_prev, const float *m
         (tl_u * tl_weight + tr_u * tr_weight + bl_u * bl_weight + br_u * br_weight) * m_vel_decay;
     float new_v_vel =
         (tl_v * tl_weight + tr_v * tr_weight + bl_v * bl_weight + br_v * br_weight) * m_vel_decay;
-    new_u_vel -= m_drift * density_sample(i, m_density_r, m_density_g, m_density_b) * dt;
-    new_v_vel -= m_buoyancy * density_sample(i, m_density_r, m_density_g, m_density_b) * dt;
+    new_u_vel -= m_drift * density_sample(i, m_density_b) * dt;
+    new_v_vel -= m_buoyancy * density_sample(i, m_density_b) * dt;
 
     m_u_velocity[i] = new_u_vel;
     m_v_velocity[i] = new_v_vel;
@@ -595,7 +593,7 @@ __global__ void scalar_corners_kernel(float *field, std::size_t m_width, std::si
         (field[m_width * m_height - 2] + field[m_width * m_height - m_width - 1]) * .5f;
 }
 
-__global__ void add_source_kernel(float *m_density_r, float *m_density_g, float *m_density_b,
+__global__ void add_source_kernel(float *m_density_b,
                                   std::size_t x, std::size_t y, float size, Vec3 clr,
                                   std::size_t m_width, std::size_t m_height) {
     // Same integer offsets as the CPU loops, including fractional radii.
@@ -617,13 +615,9 @@ __global__ void add_source_kernel(float *m_density_r, float *m_density_g, float 
         float rad_sqr = size * size;
 
         if(dist < rad_sqr) {
-            float density_r = clr.x * (rad_sqr - dist) / rad_sqr;
-            float density_g = clr.y * (rad_sqr - dist) / rad_sqr;
             float density_b = clr.z * (rad_sqr - dist) / rad_sqr;
 
             size_t pos = new_x + row;
-            m_density_r[pos] = clamp_value((m_density_r[pos] + density_r), 0.f, 1.f);
-            m_density_g[pos] = clamp_value((m_density_g[pos] + density_g), 0.f, 1.f);
             m_density_b[pos] = clamp_value((m_density_b[pos] + density_b), 0.f, 1.f);
         }
     }
@@ -656,8 +650,7 @@ void CUDA_simulation::advect_vel(float dt) {
     std::size_t height = env_.m_height;
     int threads = 256;
     int blocks = (width * height + threads - 1) / threads;
-    advect_vel_kernel<<<blocks, threads>>>(d_u_prev_, d_v_prev_, d_u_, d_v_, d_density_r_,
-                                           d_density_g_, d_density_b_, fluid.m_vel_decay,
+    advect_vel_kernel<<<blocks, threads>>>(d_u_prev_, d_v_prev_, d_u_, d_v_, d_density_b_, fluid.m_vel_decay,
                                            fluid.m_drift, fluid.m_buoyancy, dt, width, height);
     FLUID_CHECK(cudaGetLastError());
 }
@@ -679,8 +672,6 @@ void CUDA_simulation::swap_vel() {
 }
 
 void CUDA_simulation::swap_density() {
-    std::swap(d_density_r_, d_density_r_prev_);
-    std::swap(d_density_g_, d_density_g_prev_);
     std::swap(d_density_b_, d_density_b_prev_);
 }
 
@@ -857,7 +848,7 @@ void CUDA_simulation::add_source(std::size_t x, std::size_t y, float size, Vec3 
     std::size_t side = last - first + 1;
     int threads = 256;
     int blocks = (side * side + threads - 1) / threads;
-    add_source_kernel<<<blocks, threads>>>(d_density_r_, d_density_g_, d_density_b_, x, y, size,
+    add_source_kernel<<<blocks, threads>>>(d_density_b_, x, y, size,
                                            clr, env_.m_width, env_.m_height);
     FLUID_CHECK(cudaGetLastError());
 }
@@ -939,16 +930,10 @@ void CUDA_simulation::step_fluid(float dt) {
     }
 
     swap_density();
-    diffuse(dt, d_density_r_prev_, d_density_r_);
-    diffuse(dt, d_density_g_prev_, d_density_g_);
     diffuse(dt, d_density_b_prev_, d_density_b_);
 
     swap_density();
-    advect_decay(dt, d_density_r_prev_, d_density_r_);
-    advect_decay(dt, d_density_g_prev_, d_density_g_);
     advect_decay(dt, d_density_b_prev_, d_density_b_);
-    scalar_boundaries(d_density_r_);
-    scalar_boundaries(d_density_g_);
     scalar_boundaries(d_density_b_);
 
     // Target/particle drift still samples the CPU velocity arrays.
