@@ -8,6 +8,7 @@
 #include <vector>
 #include "vehicle/SearchPlanner.hpp"
 #include "vehicle/constants.hpp"
+#include <nvtx3/nvToolsExt.h>
 
 #include <iostream>
 #include <stdexcept>
@@ -2340,6 +2341,8 @@ std::size_t CUDA_simulation::runCudaSimulation(
 
         if(curr_step % 50 == 0 && curr_step != 0 && !p_map_.particles_.empty()){
 
+            nvtxRangePushA("planning");
+
             //Waypoint Recalculation -> break into 4 seperate operations 
 
             //particle horizon forecast
@@ -2380,6 +2383,8 @@ std::size_t CUDA_simulation::runCudaSimulation(
                         break;
                 }
             }
+            
+            nvtxRangePop();
 
         }
         
