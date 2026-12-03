@@ -677,6 +677,148 @@ void CUDA_simulation::init_diffusion_graph() {
     FLUID_CHECK(cudaGraphDestroy(graph));
 }
 
+void CUDA_simulation::init_pressure_graphs() {
+    const std::size_t width = env_.m_width;
+    const std::size_t height = env_.m_height;
+    const std::size_t iterations = env_.fluid_grid.m_pressure_iter;
+
+    if (iterations != 20) {
+        throw std::runtime_error("Pressure graphs currently require 20 iterations");
+    }
+
+    const int threads = 256;
+    const int blocks = static_cast<int>(
+        (width * height + threads - 1) / threads
+    );
+    const int y_blocks = static_cast<int>(
+        (height + threads - 1) / threads
+    );
+    const int x_blocks = static_cast<int>(
+        (width + threads - 1) / threads
+    );
+
+    // Variant 0 matches the initial member pointers. After one pressure
+    // solve, the existing algorithm reverses their physical roles.
+    pressure_graph_write_[0] = d_pressure_;
+    pressure_graph_read_[0] = d_pressure_prev_;
+    pressure_graph_write_[1] = d_pressure_prev_;
+    pressure_graph_read_[1] = d_pressure_;
+
+    FLUID_CHECK(cudaStreamCreateWithFlags(
+        &pressure_stream_, cudaStreamNonBlocking
+    ));
+    FLUID_CHECK(cudaEventCreateWithFlags(
+        &pressure_ready_, cudaEventDisableTiming
+    ));
+    FLUID_CHECK(cudaEventCreateWithFlags(
+        &pressure_done_, cudaEventDisableTiming
+    ));
+
+    for (int variant = 0; variant < 2; ++variant) {
+        float* write = pressure_graph_write_[variant];
+        float* read = pressure_graph_read_[variant];
+
+        cudaGraph_t graph = nullptr;
+        FLUID_CHECK(cudaStreamBeginCapture(
+            pressure_stream_, cudaStreamCaptureModeGlobal
+        ));
+
+        divergence_kernel<<<blocks, threads, 0, pressure_stream_>>>(
+            d_u_, d_v_, d_divergence_, width, height
+        );
+        FLUID_CHECK(cudaGetLastError());
+
+        for (std::size_t k = 0; k < iterations; ++k) {
+            pressure_kernel<<<blocks, threads, 0, pressure_stream_>>>(
+                read, d_divergence_, write, width, height
+            );
+            FLUID_CHECK(cudaGetLastError());
+
+            pressure_boundaries_y_kernel<<<
+                y_blocks, threads, 0, pressure_stream_
+            >>>(write, width, height);
+            FLUID_CHECK(cudaGetLastError());
+
+            pressure_boundaries_x_kernel<<<
+                x_blocks, threads, 0, pressure_stream_
+            >>>(write, width, height);
+            FLUID_CHECK(cudaGetLastError());
+
+            std::swap(write, read);
+        }
+
+        // Match the additional swap and boundary pass at the end of
+        // project_step_global(). These swaps affect local pointers only.
+        std::swap(write, read);
+
+        pressure_boundaries_y_kernel<<<
+            y_blocks, threads, 0, pressure_stream_
+        >>>(write, width, height);
+        FLUID_CHECK(cudaGetLastError());
+
+        pressure_boundaries_x_kernel<<<
+            x_blocks, threads, 0, pressure_stream_
+        >>>(write, width, height);
+        FLUID_CHECK(cudaGetLastError());
+
+        project_kernel<<<blocks, threads, 0, pressure_stream_>>>(
+            write, d_u_, d_v_, width, height
+        );
+        FLUID_CHECK(cudaGetLastError());
+
+        vel_boundaries_y_kernel<<<
+            y_blocks, threads, 0, pressure_stream_
+        >>>(d_u_, d_v_, width, height);
+        FLUID_CHECK(cudaGetLastError());
+
+        vel_boundaries_x_kernel<<<
+            x_blocks, threads, 0, pressure_stream_
+        >>>(d_u_, d_v_, width, height);
+        FLUID_CHECK(cudaGetLastError());
+
+        FLUID_CHECK(cudaStreamEndCapture(pressure_stream_, &graph));
+        FLUID_CHECK(cudaGraphInstantiate(&pressure_exec_[variant], graph, 0));
+        FLUID_CHECK(cudaGraphDestroy(graph));
+    }
+}
+
+void CUDA_simulation::project_step_global_graph() {
+    if (env_.fluid_grid.m_pressure_iter != 20) {
+        throw std::runtime_error("Pressure graph iteration count changed");
+    }
+
+    int variant = -1;
+    for (int i = 0; i < 2; ++i) {
+        if (d_pressure_ == pressure_graph_write_[i] &&
+            d_pressure_prev_ == pressure_graph_read_[i]) {
+            variant = i;
+            break;
+        }
+    }
+
+    if (variant < 0) {
+        throw std::runtime_error("Pressure graph buffer layout changed");
+    }
+
+    // Velocity work was submitted on stream 0 before this call.
+    FLUID_CHECK(cudaEventRecord(pressure_ready_, 0));
+    FLUID_CHECK(cudaStreamWaitEvent(
+        pressure_stream_, pressure_ready_, 0
+    ));
+
+    FLUID_CHECK(cudaGraphLaunch(
+        pressure_exec_[variant], pressure_stream_
+    ));
+
+    // Subsequent work on stream 0 needs the projected velocities.
+    FLUID_CHECK(cudaEventRecord(pressure_done_, pressure_stream_));
+    FLUID_CHECK(cudaStreamWaitEvent(0, pressure_done_, 0));
+
+    // Reproduce the net effect of the swaps in project_step_global().
+    // The kernels already captured the appropriate device addresses.
+    std::swap(d_pressure_, d_pressure_prev_);
+}
+
 void CUDA_simulation::calc_noise(float dt) {
     FluidGrid &fluid = env_.fluid_grid;
     if (config_.noise == NoiseMode::Cpu) {
@@ -982,7 +1124,11 @@ void CUDA_simulation::step_fluid(float dt) {
     FLUID_CHECK(cudaEventRecord(pressure_start_));
     switch (config_.pressure) {
         case PressureMode::Global:
-            project_step_global();
+            if (config_.use_graph) {
+                project_step_global_graph();
+            } else {
+                project_step_global();
+            }
             break;
 
         case PressureMode::Tiled:
