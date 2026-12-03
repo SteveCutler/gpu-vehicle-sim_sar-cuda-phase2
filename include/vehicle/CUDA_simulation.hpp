@@ -9,6 +9,7 @@
 #include "vehicle/vehicleTypes.hpp"
 #include "vehicle/SearchPlanner.hpp"
 #include "vehicle/DriftItem.hpp"
+#include <cuda_fp16.h>  
 #include "ExperimentConfig.hpp"
 
 
