@@ -1,6 +1,7 @@
 #include "vehicle/CUDA_simulation.hpp"
 #include <algorithm>
 #include <cmath>
+#include <nvtx3/nvToolsExt.h>
 #include <stdexcept>
 #include <utility>
 
@@ -628,9 +629,13 @@ __global__ void add_source_kernel(float *m_density_b,
 void CUDA_simulation::calc_noise(float dt) {
     FluidGrid &fluid = env_.fluid_grid;
     // Keep the existing FastNoiseLite implementation for this baseline.
+    nvtxRangePushA("noise_cpu");
     fluid.calcNoise(dt);
+    nvtxRangePop();
+    nvtxRangePushA("noise_h2d");
     FLUID_CHECK(cudaMemcpy(d_noise_, fluid.m_noise.data(),
                            env_.m_width * env_.m_height * sizeof(float), cudaMemcpyHostToDevice));
+    nvtxRangePop();
 }
 
 void CUDA_simulation::calc_vel(float dt) {
@@ -888,6 +893,7 @@ void CUDA_simulation::advect_decay(float dt, const float *source, float *dest) {
 }
 
 void CUDA_simulation::step_fluid(float dt) {
+    nvtxRangePushA("fluid_step");
     FluidGrid &fluid = env_.fluid_grid;
     fluid.m_elapsed += dt;
 
@@ -903,6 +909,7 @@ void CUDA_simulation::step_fluid(float dt) {
     diffuse_vel(dt);
     vel_boundaries();
 
+    nvtxRangePushA("pressure_projection");
     FLUID_CHECK(cudaEventRecord(pressure_start_));
     switch (config_.pressure) {
         case PressureMode::Global:
@@ -924,22 +931,28 @@ void CUDA_simulation::step_fluid(float dt) {
     FLUID_CHECK(cudaEventElapsedTime(&pressure_ms, pressure_start_, pressure_stop_));
     pressure_gpu_ms_ += pressure_ms;
     ++pressure_samples_;
+    nvtxRangePop();
 
     for(auto &emitter : fluid.m_emitters) {
         add_source(emitter->m_pos.x, emitter->m_pos.y, emitter->m_rad, emitter->m_clr);
     }
 
+    nvtxRangePushA("density_b_diffuse_advect");
     swap_density();
     diffuse(dt, d_density_b_prev_, d_density_b_);
 
     swap_density();
     advect_decay(dt, d_density_b_prev_, d_density_b_);
     scalar_boundaries(d_density_b_);
+    nvtxRangePop();
 
     // Target/particle drift still samples the CPU velocity arrays.
     // The blocking download also reports asynchronous kernel failures.
+    nvtxRangePushA("fluid_readback");
     DtH_fluid();
+    nvtxRangePop();
 #ifdef ENABLE_RENDERER
     fluid.gen_pixels_Rows(0, fluid.m_height);
 #endif
+    nvtxRangePop();
 }
