@@ -1325,6 +1325,21 @@ void CUDA_simulation::init_simulation(
         
         //allocate memory to devices for fluid fields
         CUDA_CHECK(cudaMalloc(&this->d_noise_, fluidBytes));
+        if (config_.noise == NoiseMode::TensorBasis) {
+            cudaDeviceProp device{};
+            int current_device = 0;
+            CUDA_CHECK(cudaGetDevice(&current_device));
+            CUDA_CHECK(cudaGetDeviceProperties(&device, current_device));
+            if (device.major < 7) {
+                throw std::runtime_error("tensor_basis noise requires Tensor Cores (SM 70+)");
+            }
+            noise_padded_width_ = (env_.m_width + 15) / 16 * 16;
+            noise_padded_height_ = (env_.m_height + 15) / 16 * 16;
+            CUDA_CHECK(cudaMalloc(&d_noise_basis_x_, noise_padded_height_ * 16 * sizeof(__half)));
+            CUDA_CHECK(cudaMalloc(&d_noise_basis_y_, noise_padded_width_ * 16 * sizeof(__half)));
+            CUDA_CHECK(cudaMalloc(&d_noise_tensor_padded_,
+                                  noise_padded_width_ * noise_padded_height_ * sizeof(float)));
+        }
 
         // density
         CUDA_CHECK(cudaMalloc(&this->d_density_r_, fluidBytes));
@@ -2415,6 +2430,9 @@ std::size_t CUDA_simulation::runCudaSimulation(
 };
 
 CUDA_simulation::~CUDA_simulation(){
+    cudaFree(d_noise_basis_x_);
+    cudaFree(d_noise_basis_y_);
+    cudaFree(d_noise_tensor_padded_);
     if(pressure_start_) cudaEventDestroy(pressure_start_);
     if(pressure_stop_) cudaEventDestroy(pressure_stop_);
         //free allocated memory

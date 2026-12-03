@@ -127,6 +127,12 @@ private:
     //FLUID POINTER VARS
     // Noise used to generate the velocity disturbance
     float* d_noise_ = nullptr;
+    // Tensor-basis mode reuses these allocations for every fluid step.
+    __half* d_noise_basis_x_ = nullptr;
+    __half* d_noise_basis_y_ = nullptr;
+    float* d_noise_tensor_padded_ = nullptr;
+    std::size_t noise_padded_width_ = 0;
+    std::size_t noise_padded_height_ = 0;
     float elapsed_dt = 0.f;
     
     // density

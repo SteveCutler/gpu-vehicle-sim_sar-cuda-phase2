@@ -53,6 +53,7 @@ if(ENABLE_CUDA)
         src/vehicle/dynamics.cu
         src/CUDA_simulation.cu
         src/fluid/FluidGrid_Cuda.cu
+        src/fluid/NoiseCuda.cu
     )
 
     target_link_libraries(fluid_core PRIVATE CUDA::cudart)

@@ -109,6 +109,16 @@ ExperimentConfig loadExperimentConfig(const std::string& path) {
             } else {
                 throw std::runtime_error("Unknown hits mode: " + value);
             }
+        } else if (key == "noise") {
+            if (value == "cpu") {
+                config.noise = NoiseMode::Cpu;
+            } else if (value == "gpu_simplex") {
+                config.noise = NoiseMode::GpuSimplex;
+            } else if (value == "tensor_basis") {
+                config.noise = NoiseMode::TensorBasis;
+            } else {
+                throw std::runtime_error("Unknown noise mode: " + value);
+            }
         } else {
             throw std::runtime_error("Unknown config key: " + key);
         }

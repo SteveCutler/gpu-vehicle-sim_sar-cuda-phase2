@@ -1,4 +1,5 @@
 #include "vehicle/CUDA_simulation.hpp"
+#include "fluid/NoiseCuda.hpp"
 #include <algorithm>
 #include <cmath>
 #include <nvtx3/nvToolsExt.h>
@@ -628,13 +629,31 @@ __global__ void add_source_kernel(float *m_density_b,
 
 void CUDA_simulation::calc_noise(float dt) {
     FluidGrid &fluid = env_.fluid_grid;
-    // Keep the existing FastNoiseLite implementation for this baseline.
-    nvtxRangePushA("noise_cpu");
-    fluid.calcNoise(dt);
-    nvtxRangePop();
-    nvtxRangePushA("noise_h2d");
-    FLUID_CHECK(cudaMemcpy(d_noise_, fluid.m_noise.data(),
-                           env_.m_width * env_.m_height * sizeof(float), cudaMemcpyHostToDevice));
+    if (config_.noise == NoiseMode::Cpu) {
+        nvtxRangePushA("noise_cpu");
+        fluid.calcNoise(dt);
+        nvtxRangePop();
+        nvtxRangePushA("noise_h2d");
+        FLUID_CHECK(cudaMemcpy(d_noise_, fluid.m_noise.data(),
+                               env_.m_width * env_.m_height * sizeof(float), cudaMemcpyHostToDevice));
+        nvtxRangePop();
+        return;
+    }
+
+    // Match FluidGrid::calcNoise's time progression without computing host samples.
+    fluid.m_elapsed += dt * fluid.m_noiseTimeMult;
+    if (config_.noise == NoiseMode::GpuSimplex) {
+        nvtxRangePushA("noise_gpu_simplex");
+        launchSimplexNoise(d_noise_, env_.m_width, env_.m_height, fluid.m_elapsed,
+                           fluid.m_noise_freq, fluid.m_seed);
+    } else {
+        nvtxRangePushA("noise_tensor_basis");
+        launchTensorBasisNoise(d_noise_basis_x_, d_noise_basis_y_, d_noise_tensor_padded_,
+                               d_noise_, env_.m_width, env_.m_height,
+                               noise_padded_width_, noise_padded_height_,
+                               fluid.m_elapsed, fluid.m_seed);
+    }
+    FLUID_CHECK(cudaGetLastError());
     nvtxRangePop();
 }
 

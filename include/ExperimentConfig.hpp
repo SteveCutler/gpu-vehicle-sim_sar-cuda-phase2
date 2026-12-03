@@ -24,11 +24,18 @@ enum class HitMode {
     Fused
 };
 
+enum class NoiseMode {
+    Cpu,
+    GpuSimplex,
+    TensorBasis
+};
+
 struct ExperimentConfig {
     PressureMode pressure = PressureMode::Global;
     CompactionMode compaction = CompactionMode::Atomic;
     PlannerMode planner = PlannerMode::PrecomputedPaths;
     HitMode hits = HitMode::Bytes;
+    NoiseMode noise = NoiseMode::Cpu;
     bool use_graph = false;
 };
 
