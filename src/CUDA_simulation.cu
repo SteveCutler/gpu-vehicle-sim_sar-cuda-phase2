@@ -1366,6 +1366,11 @@ void CUDA_simulation::init_simulation(
         // Initialize all fluid fields once, before the first kernel reads them.
         HtD_fluid();
 
+        //init diffusion graph
+        if (config_.use_graph){
+            init_diffusion_graph();
+        }
+
         //allocate memory to particle device
         CUDA_CHECK(cudaMalloc(&this->d_particles_, pBytes));
         CUDA_CHECK(cudaMalloc(&this->d_particle_buffer_, pBytes));
@@ -1423,8 +1428,12 @@ void CUDA_simulation::init_simulation(
 
         CUDA_CHECK(cudaMalloc(&d_packed_hits, packed_bytes));
 
+        
+
 
 }
+
+
 
 void CUDA_simulation::HtD_vehicles(const vehicleBatch& vehicles){
     //create devices and allocate vehicle data
@@ -2438,6 +2447,24 @@ std::size_t CUDA_simulation::runCudaSimulation(
 };
 
 CUDA_simulation::~CUDA_simulation(){
+
+    if (diffusion_stream_) {
+        cudaStreamSynchronize(diffusion_stream_);
+    }
+
+    if (diffusion_exec_) {
+        cudaGraphExecDestroy(diffusion_exec_);
+    }
+    if (diffusion_ready_) {
+        cudaEventDestroy(diffusion_ready_);
+    }
+    if (diffusion_done_) {
+        cudaEventDestroy(diffusion_done_);
+    }
+    if (diffusion_stream_) {
+        cudaStreamDestroy(diffusion_stream_);
+    }
+
     cudaFree(d_noise_basis_x_);
     cudaFree(d_noise_basis_y_);
     cudaFree(d_noise_tensor_padded_);

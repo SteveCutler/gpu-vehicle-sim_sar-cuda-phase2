@@ -78,7 +78,7 @@ public:
     void swap_density();
     void vel_boundaries();
     void pressure_boundaries();
-    void scalar_boundaries(float* field);
+    void scalar_boundaries(float* field, cudaStream_t stream = 0);
  
     void project_step_global();
     void project_step_tiled();
@@ -86,6 +86,18 @@ public:
     void add_source(std::size_t x, std::size_t y, float size, Vec3 clr);
     void diffuse(float dt, const float* source, float*& destination);
     void advect_decay(float dt, const float* source, float* dest);
+
+    //diffusion graph setup
+    void init_diffusion_graph();
+
+    cudaStream_t diffusion_stream_ = nullptr;
+    cudaEvent_t diffusion_ready_ = nullptr;
+    cudaEvent_t diffusion_done_ = nullptr;
+    cudaGraphExec_t diffusion_exec_ = nullptr;
+
+    const float* diffusion_graph_source_ = nullptr;
+    float* diffusion_graph_destination_ = nullptr;
+    float diffusion_graph_a_ = 0.f;
 
     //experiment config
     void setConfig(const ExperimentConfig& config) {

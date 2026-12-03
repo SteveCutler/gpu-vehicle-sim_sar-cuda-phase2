@@ -627,6 +627,56 @@ __global__ void add_source_kernel(float *m_density_b,
 
 } // namespace
 
+void CUDA_simulation::init_diffusion_graph() {
+    FluidGrid& fluid = env_.fluid_grid;
+
+    if (fluid.m_diffusion_iterations != 20) {
+        throw std::runtime_error("Diffusion graph currently requires 20 iterations");
+    }
+
+    const std::size_t width = env_.m_width;
+    const std::size_t height = env_.m_height;
+    const std::size_t bytes = width * height * sizeof(float);
+    const int threads = 256;
+    const int blocks = (width * height + threads - 1) / threads;
+
+    diffusion_graph_source_ = d_density_b_;
+    diffusion_graph_destination_ = d_density_b_prev_;
+    diffusion_graph_a_ = fluid.m_diff_co * dt_;
+
+    FLUID_CHECK(cudaStreamCreateWithFlags(
+        &diffusion_stream_, cudaStreamNonBlocking));
+    FLUID_CHECK(cudaEventCreateWithFlags(
+        &diffusion_ready_, cudaEventDisableTiming));
+    FLUID_CHECK(cudaEventCreateWithFlags(
+        &diffusion_done_, cudaEventDisableTiming));
+
+    cudaGraph_t graph = nullptr;
+    FLUID_CHECK(cudaStreamBeginCapture(
+        diffusion_stream_, cudaStreamCaptureModeGlobal));
+
+    FLUID_CHECK(cudaMemcpyAsync(
+        diffusion_graph_destination_, diffusion_graph_source_, bytes,
+        cudaMemcpyDeviceToDevice, diffusion_stream_));
+
+    float* current = diffusion_graph_destination_;
+    float* next = d_diffusion_scratch_;
+
+    for (std::size_t i = 0; i < fluid.m_diffusion_iterations; ++i) {
+        diffuse_kernel<<<blocks, threads, 0, diffusion_stream_>>>(
+            diffusion_graph_a_, diffusion_graph_source_,
+            current, next, width, height);
+        FLUID_CHECK(cudaGetLastError());
+
+        scalar_boundaries(next, diffusion_stream_);
+        std::swap(current, next);
+    }
+
+    FLUID_CHECK(cudaStreamEndCapture(diffusion_stream_, &graph));
+    FLUID_CHECK(cudaGraphInstantiate(&diffusion_exec_, graph, 0));
+    FLUID_CHECK(cudaGraphDestroy(graph));
+}
+
 void CUDA_simulation::calc_noise(float dt) {
     FluidGrid &fluid = env_.fluid_grid;
     if (config_.noise == NoiseMode::Cpu) {
@@ -725,16 +775,16 @@ void CUDA_simulation::pressure_boundaries() {
     FLUID_CHECK(cudaGetLastError());
 }
 
-void CUDA_simulation::scalar_boundaries(float *field) {
+void CUDA_simulation::scalar_boundaries(float *field, cudaStream_t stream) {
     std::size_t width = env_.m_width;
     std::size_t height = env_.m_height;
     int threads = 256;
     // Keep left/right before top/bottom, as in the CPU implementation.
-    scalar_boundaries_y_kernel<<<(height + threads - 1) / threads, threads>>>(field, width, height);
+    scalar_boundaries_y_kernel<<<(height + threads - 1) / threads, threads, 0, stream>>>(field, width, height);
     FLUID_CHECK(cudaGetLastError());
-    scalar_boundaries_x_kernel<<<(width + threads - 1) / threads, threads>>>(field, width, height);
+    scalar_boundaries_x_kernel<<<(width + threads - 1) / threads, threads, 0, stream>>>(field, width, height);
     FLUID_CHECK(cudaGetLastError());
-    scalar_corners_kernel<<<1, 1>>>(field, width, height);
+    scalar_corners_kernel<<<1, 1, 0, stream>>>(field, width, height);
     FLUID_CHECK(cudaGetLastError());
 }
 
@@ -958,7 +1008,29 @@ void CUDA_simulation::step_fluid(float dt) {
 
     nvtxRangePushA("density_b_diffuse_advect");
     swap_density();
-    diffuse(dt, d_density_b_prev_, d_density_b_);
+
+    //diffuse graph implementation
+    if (config_.use_graph) {
+        if (d_density_b_prev_ != diffusion_graph_source_ ||
+            d_density_b_ != diffusion_graph_destination_ ||
+            fluid.m_diff_co * dt != diffusion_graph_a_ ||
+            fluid.m_diffusion_iterations != 20) {
+            throw std::runtime_error("Diffusion graph parameters changed");
+        }
+
+        // add_source() was submitted on stream 0.
+        FLUID_CHECK(cudaEventRecord(diffusion_ready_, 0));
+        FLUID_CHECK(cudaStreamWaitEvent(
+            diffusion_stream_, diffusion_ready_, 0));
+
+        FLUID_CHECK(cudaGraphLaunch(diffusion_exec_, diffusion_stream_));
+
+        // Advection on stream 0 must wait for graph output.
+        FLUID_CHECK(cudaEventRecord(diffusion_done_, diffusion_stream_));
+        FLUID_CHECK(cudaStreamWaitEvent(0, diffusion_done_, 0));
+    } else {
+        diffuse(dt, d_density_b_prev_, d_density_b_);
+    }
 
     swap_density();
     advect_decay(dt, d_density_b_prev_, d_density_b_);
