@@ -9,7 +9,7 @@
 #include "vehicle/SearchPlanner.hpp"
 #include "vehicle/constants.hpp"
 #include <nvtx3/nvToolsExt.h>
-#include <cuda_fp16.h>  
+
 
 #include <iostream>
 #include <stdexcept>
@@ -1528,7 +1528,7 @@ void CUDA_simulation::HtD_fluid(){
     CUDA_CHECK(cudaMemcpy(d_v_, env_.fluid_grid.m_v_velocity.data(), fluidBytes, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_u_prev_, env_.fluid_grid.m_u_velocity_prev.data(), fluidBytes, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_v_prev_, env_.fluid_grid.m_v_velocity_prev.data(), fluidBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_noise_, env_.fluid_grid.m_noise.data(), fluidBytes, cudaMemcpyHostToDevice));
+   // CUDA_CHECK(cudaMemcpy(d_noise_, env_.fluid_grid.m_noise.data(), fluidBytes, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_density_r_, env_.fluid_grid.m_density_r.data(), fluidBytes, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_density_g_, env_.fluid_grid.m_density_g.data(), fluidBytes, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_density_b_, env_.fluid_grid.m_density_b.data(), fluidBytes, cudaMemcpyHostToDevice));
@@ -1543,8 +1543,8 @@ void CUDA_simulation::HtD_fluid(){
 
 void CUDA_simulation::DtH_fluid(){
     const std::size_t fluidBytes = env_.m_width * env_.m_height * sizeof(float);
-    CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_u_velocity.data(), d_u_, fluidBytes, cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_v_velocity.data(), d_v_, fluidBytes, cudaMemcpyDeviceToHost));
+   // CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_u_velocity.data(), d_u_, fluidBytes, cudaMemcpyDeviceToHost));
+   // CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_v_velocity.data(), d_v_, fluidBytes, cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_u_velocity_prev.data(), d_u_prev_, fluidBytes, cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_v_velocity_prev.data(), d_v_prev_, fluidBytes, cudaMemcpyDeviceToHost));
 }
@@ -1558,6 +1558,13 @@ void CUDA_simulation::DtH_fluid_export(){
     CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_density_b.data(), d_density_b_, fluidBytes, cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_pressure.data(), d_pressure_, fluidBytes, cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_divergence.data(), d_divergence_, fluidBytes, cudaMemcpyDeviceToHost));
+    //copy back before final CSV output
+    CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_u_velocity.data(), d_u_, fluidBytes, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_v_velocity.data(), d_v_, fluidBytes, cudaMemcpyDeviceToHost));
+    if (config_.noise != NoiseMode::Cpu) {
+        CUDA_CHECK(cudaMemcpy(env_.fluid_grid.m_noise.data(), d_noise_, fluidBytes, cudaMemcpyDeviceToHost));
+    }
+
 }
 
 void CUDA_simulation::step_vehicles(){
