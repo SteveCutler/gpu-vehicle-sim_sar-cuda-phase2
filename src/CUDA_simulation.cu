@@ -9,6 +9,7 @@
 #include "vehicle/SearchPlanner.hpp"
 #include "vehicle/constants.hpp"
 #include <nvtx3/nvToolsExt.h>
+#include <cuda_fp16.h>  
 
 #include <iostream>
 #include <stdexcept>
