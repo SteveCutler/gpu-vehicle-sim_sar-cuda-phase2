@@ -99,6 +99,19 @@ public:
     float* diffusion_graph_destination_ = nullptr;
     float diffusion_graph_a_ = 0.f;
 
+    //pressure graph setup
+
+    void init_pressure_graphs();
+    void project_step_global_graph();
+
+    cudaStream_t pressure_stream_ = nullptr;
+    cudaEvent_t pressure_ready_ = nullptr;
+    cudaEvent_t pressure_done_ = nullptr;
+    cudaGraphExec_t pressure_exec_[2] = {nullptr, nullptr};
+
+    float* pressure_graph_write_[2] = {nullptr, nullptr};
+    float* pressure_graph_read_[2] = {nullptr, nullptr};
+
     //experiment config
     void setConfig(const ExperimentConfig& config) {
     config_ = config;

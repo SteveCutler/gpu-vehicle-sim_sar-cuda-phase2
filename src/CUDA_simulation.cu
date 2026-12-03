@@ -1369,6 +1369,9 @@ void CUDA_simulation::init_simulation(
         //init diffusion graph
         if (config_.use_graph){
             init_diffusion_graph();
+            if (config_.pressure == PressureMode::Global) {
+                init_pressure_graphs();
+            }
         }
 
         //allocate memory to particle device
@@ -2447,6 +2450,26 @@ std::size_t CUDA_simulation::runCudaSimulation(
 };
 
 CUDA_simulation::~CUDA_simulation(){
+
+    if (pressure_stream_) {
+        cudaStreamSynchronize(pressure_stream_);
+    }
+
+    for (cudaGraphExec_t& exec : pressure_exec_) {
+        if (exec) {
+            cudaGraphExecDestroy(exec);
+        }
+    }
+
+    if (pressure_ready_) {
+        cudaEventDestroy(pressure_ready_);
+    }
+    if (pressure_done_) {
+        cudaEventDestroy(pressure_done_);
+    }
+    if (pressure_stream_) {
+        cudaStreamDestroy(pressure_stream_);
+    }
 
     if (diffusion_stream_) {
         cudaStreamSynchronize(diffusion_stream_);
