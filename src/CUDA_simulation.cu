@@ -2448,7 +2448,12 @@ std::size_t CUDA_simulation::runCudaSimulation(
                 vs = vehicles.load(v);
                 
                 //CPU checks if target or goal are inside sensor radius
-                target_found = vehicles.targetCheck(vs, this->target_, env_.m_height);
+                // Throughput runs continue for the requested number of steps.
+                // Skip target detection so every vehicle still receives goal
+                // processing after the target would normally be found.
+                if (!config_.benchmark_fixed_steps) {
+                    target_found = vehicles.targetCheck(vs, this->target_, env_.m_height);
+                }
                 
                 if (target_found) {
                     vehicles.set(v, vs);

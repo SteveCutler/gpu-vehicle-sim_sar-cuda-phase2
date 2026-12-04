@@ -42,6 +42,7 @@ struct ExperimentConfig {
     bool use_gpu_waypoints = false;
     bool fuse_diffusion_boundaries = false;
     bool fuse_pressure_boundaries = false;
+    bool benchmark_fixed_steps = false;
 };
 
 ExperimentConfig loadExperimentConfig(const std::string& path);

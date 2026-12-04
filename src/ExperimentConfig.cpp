@@ -136,6 +136,15 @@ ExperimentConfig loadExperimentConfig(const std::string& path) {
                 throw std::runtime_error("fuse_pressure_boundaries must be true or false");
             }
         }
+        else if (key == "benchmark_fixed_steps") {
+            if (value == "true") {
+                config.benchmark_fixed_steps = true;
+            } else if (value == "false") {
+                config.benchmark_fixed_steps = false;
+            } else {
+                throw std::runtime_error("benchmark_fixed_steps must be true or false");
+            }
+        }
             else if (key == "hits") {
             if (value == "bytes") {
                 config.hits = HitMode::Bytes;
