@@ -625,6 +625,47 @@ __global__ void add_source_kernel(float *m_density_b,
     }
 }
 
+__global__ void fused_boundaries_kernel(
+    float* field, std::size_t width, std::size_t height)
+{
+    const std::size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::size_t count = 2 * width + 2 * (height - 2);
+    if (i >= count) return;
+
+    std::size_t x, y;
+
+    if (i < width) {                         // top including corners
+        x = i; y = 0;
+    } else if (i < 2 * width) {              // bottom including corners
+        x = i - width; y = height - 1;
+    } else if (i < 2 * width + height - 2) { // left excluding corners
+        x = 0; y = i - 2 * width + 1;
+    } else {                                // right excluding corners
+        x = width - 1;
+        y = i - (2 * width + height - 2) + 1;
+    }
+
+    const std::size_t source_x =
+        x == 0 ? 1 : (x == width - 1 ? width - 2 : x);
+    const std::size_t source_y =
+        y == 0 ? 1 : (y == height - 1 ? height - 2 : y);
+
+    field[y * width + x] = field[source_y * width + source_x];
+}
+
+void launch_fused_boundaries(
+    float* field, std::size_t width, std::size_t height,
+    cudaStream_t stream)
+{
+    constexpr int threads = 256;
+    const std::size_t count = 2 * width + 2 * (height - 2);
+
+    fused_boundaries_kernel<<<
+        (count + threads - 1) / threads, threads, 0, stream
+    >>>(field, width, height);
+    FLUID_CHECK(cudaGetLastError());
+}
+
 } // namespace
 
 void CUDA_simulation::init_diffusion_graph() {
@@ -697,8 +738,6 @@ void CUDA_simulation::init_pressure_graphs() {
         (width + threads - 1) / threads
     );
 
-    // Variant 0 matches the initial member pointers. After one pressure
-    // solve, the existing algorithm reverses their physical roles.
     pressure_graph_write_[0] = d_pressure_;
     pressure_graph_read_[0] = d_pressure_prev_;
     pressure_graph_write_[1] = d_pressure_prev_;
@@ -734,15 +773,7 @@ void CUDA_simulation::init_pressure_graphs() {
             );
             FLUID_CHECK(cudaGetLastError());
 
-            pressure_boundaries_y_kernel<<<
-                y_blocks, threads, 0, pressure_stream_
-            >>>(write, width, height);
-            FLUID_CHECK(cudaGetLastError());
-
-            pressure_boundaries_x_kernel<<<
-                x_blocks, threads, 0, pressure_stream_
-            >>>(write, width, height);
-            FLUID_CHECK(cudaGetLastError());
+            launch_fused_boundaries(write, width, height, pressure_stream_);
 
             std::swap(write, read);
         }
@@ -751,15 +782,7 @@ void CUDA_simulation::init_pressure_graphs() {
         // project_step_global(). These swaps affect local pointers only.
         std::swap(write, read);
 
-        pressure_boundaries_y_kernel<<<
-            y_blocks, threads, 0, pressure_stream_
-        >>>(write, width, height);
-        FLUID_CHECK(cudaGetLastError());
-
-        pressure_boundaries_x_kernel<<<
-            x_blocks, threads, 0, pressure_stream_
-        >>>(write, width, height);
-        FLUID_CHECK(cudaGetLastError());
+        launch_fused_boundaries(write, width, height, pressure_stream_);
 
         project_kernel<<<blocks, threads, 0, pressure_stream_>>>(
             write, d_u_, d_v_, width, height
@@ -905,29 +928,15 @@ void CUDA_simulation::vel_boundaries() {
 }
 
 void CUDA_simulation::pressure_boundaries() {
-    std::size_t width = env_.m_width;
-    std::size_t height = env_.m_height;
-    int threads = 256;
-    // Keep left/right before top/bottom, as in the CPU implementation.
-    pressure_boundaries_y_kernel<<<(height + threads - 1) / threads, threads>>>(d_pressure_, width,
-                                                                                height);
-    FLUID_CHECK(cudaGetLastError());
-    pressure_boundaries_x_kernel<<<(width + threads - 1) / threads, threads>>>(d_pressure_, width,
-                                                                               height);
-    FLUID_CHECK(cudaGetLastError());
+    launch_fused_boundaries(
+        d_pressure_, env_.m_width, env_.m_height, 0
+    );
 }
 
-void CUDA_simulation::scalar_boundaries(float *field, cudaStream_t stream) {
-    std::size_t width = env_.m_width;
-    std::size_t height = env_.m_height;
-    int threads = 256;
-    // Keep left/right before top/bottom, as in the CPU implementation.
-    scalar_boundaries_y_kernel<<<(height + threads - 1) / threads, threads, 0, stream>>>(field, width, height);
-    FLUID_CHECK(cudaGetLastError());
-    scalar_boundaries_x_kernel<<<(width + threads - 1) / threads, threads, 0, stream>>>(field, width, height);
-    FLUID_CHECK(cudaGetLastError());
-    scalar_corners_kernel<<<1, 1, 0, stream>>>(field, width, height);
-    FLUID_CHECK(cudaGetLastError());
+void CUDA_simulation::scalar_boundaries(float* field, cudaStream_t stream) {
+    launch_fused_boundaries(
+        field, env_.m_width, env_.m_height, stream
+    );
 }
 
 
