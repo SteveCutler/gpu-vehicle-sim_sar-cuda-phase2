@@ -205,6 +205,30 @@ __global__ void pressure_kernel(const float *m_pressure_prev,
     m_pressure[index] = pressure;
 }
 
+// Each border thread recomputes the nearest interior Jacobi output. This
+// reproduces fused_boundaries_kernel without depending on same-launch writes.
+__global__ void pressure_with_boundaries_kernel(
+    const float* pressure_prev, const float* divergence, float* pressure,
+    std::size_t width, std::size_t height)
+{
+    const std::size_t index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= width * height) return;
+
+    std::size_t x = index % width;
+    std::size_t y = index / width;
+    if (x == 0) x = 1;
+    else if (x == width - 1) x = width - 2;
+    if (y == 0) y = 1;
+    else if (y == height - 1) y = height - 2;
+
+    const std::size_t i = y * width + x;
+    const float xl = pressure_prev[i - 1];
+    const float xr = pressure_prev[i + 1];
+    const float yt = pressure_prev[i - width];
+    const float yb = pressure_prev[i + width];
+    pressure[index] = (xl + xr + yt + yb - divergence[i]) * 0.25f;
+}
+
 __global__ void pressure_kernel_tiled(
     const float* pressure_prev, 
     const float* divergence,
@@ -460,6 +484,31 @@ __global__ void diffuse_kernel(float a, const float *source, const float *curren
     next[i] = (source[i] + a * neighbourSum) / denominator;
 }
 
+// Produce the Jacobi result and its scalar boundary values in one graph node.
+// Each edge cell recomputes the result for its nearest interior cell, matching
+// the separate boundary kernel without reading another thread's output.
+__global__ void diffuse_with_boundaries_kernel(
+    float a, const float* source, const float* current, float* next,
+    std::size_t width, std::size_t height)
+{
+    const std::size_t index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= width * height) return;
+
+    std::size_t x = index % width;
+    std::size_t y = index / width;
+    if (x == 0) x = 1;
+    else if (x == width - 1) x = width - 2;
+    if (y == 0) y = 1;
+    else if (y == height - 1) y = height - 2;
+
+    const std::size_t i = y * width + x;
+    const float denominator = 1.f + 4.f * a;
+    const float neighbourSum =
+        current[i - 1] + current[i + 1] +
+        current[i - width] + current[i + width];
+    next[index] = (source[i] + a * neighbourSum) / denominator;
+}
+
 __global__ void advect_decay_kernel(const float *m_u_velocity, const float *m_v_velocity,
                                     const float *source, float *dest, float m_decay, float dt,
                                     std::size_t m_width, std::size_t m_height) {
@@ -704,12 +753,17 @@ void CUDA_simulation::init_diffusion_graph() {
     float* next = d_diffusion_scratch_;
 
     for (std::size_t i = 0; i < fluid.m_diffusion_iterations; ++i) {
-        diffuse_kernel<<<blocks, threads, 0, diffusion_stream_>>>(
-            diffusion_graph_a_, diffusion_graph_source_,
-            current, next, width, height);
+        if (config_.fuse_diffusion_boundaries) {
+            diffuse_with_boundaries_kernel<<<blocks, threads, 0, diffusion_stream_>>>(
+                diffusion_graph_a_, diffusion_graph_source_,
+                current, next, width, height);
+        } else {
+            diffuse_kernel<<<blocks, threads, 0, diffusion_stream_>>>(
+                diffusion_graph_a_, diffusion_graph_source_,
+                current, next, width, height);
+            scalar_boundaries(next, diffusion_stream_);
+        }
         FLUID_CHECK(cudaGetLastError());
-
-        scalar_boundaries(next, diffusion_stream_);
         std::swap(current, next);
     }
 
@@ -768,12 +822,17 @@ void CUDA_simulation::init_pressure_graphs() {
         FLUID_CHECK(cudaGetLastError());
 
         for (std::size_t k = 0; k < iterations; ++k) {
-            pressure_kernel<<<blocks, threads, 0, pressure_stream_>>>(
-                read, d_divergence_, write, width, height
-            );
+            if (config_.fuse_pressure_boundaries) {
+                pressure_with_boundaries_kernel<<<blocks, threads, 0, pressure_stream_>>>(
+                    read, d_divergence_, write, width, height
+                );
+            } else {
+                pressure_kernel<<<blocks, threads, 0, pressure_stream_>>>(
+                    read, d_divergence_, write, width, height
+                );
+                launch_fused_boundaries(write, width, height, pressure_stream_);
+            }
             FLUID_CHECK(cudaGetLastError());
-
-            launch_fused_boundaries(write, width, height, pressure_stream_);
 
             std::swap(write, read);
         }

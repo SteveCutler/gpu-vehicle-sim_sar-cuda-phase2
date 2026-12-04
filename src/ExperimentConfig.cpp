@@ -118,6 +118,24 @@ ExperimentConfig loadExperimentConfig(const std::string& path) {
                 throw std::runtime_error("use_gpu_waypoints must be true or false");
             }
         }
+        else if (key == "fuse_diffusion_boundaries") {
+            if (value == "true") {
+                config.fuse_diffusion_boundaries = true;
+            } else if (value == "false") {
+                config.fuse_diffusion_boundaries = false;
+            } else {
+                throw std::runtime_error("fuse_diffusion_boundaries must be true or false");
+            }
+        }
+        else if (key == "fuse_pressure_boundaries") {
+            if (value == "true") {
+                config.fuse_pressure_boundaries = true;
+            } else if (value == "false") {
+                config.fuse_pressure_boundaries = false;
+            } else {
+                throw std::runtime_error("fuse_pressure_boundaries must be true or false");
+            }
+        }
             else if (key == "hits") {
             if (value == "bytes") {
                 config.hits = HitMode::Bytes;

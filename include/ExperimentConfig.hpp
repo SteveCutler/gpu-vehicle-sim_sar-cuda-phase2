@@ -39,6 +39,8 @@ struct ExperimentConfig {
     bool use_graph = false;
     bool use_noise_stream = false;
     bool use_gpu_waypoints = false;
+    bool fuse_diffusion_boundaries = false;
+    bool fuse_pressure_boundaries = false;
 };
 
 ExperimentConfig loadExperimentConfig(const std::string& path);
