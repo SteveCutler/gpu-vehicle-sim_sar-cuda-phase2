@@ -28,7 +28,7 @@ __device__ __constant__ float gradients3d[256] = {
 };
 
 __device__ __forceinline__ float gradient(int seed, int i, int j, int k,
-                                           float x, float y, float z, cudaStream_t stream) {
+                                           float x, float y, float z) {
     unsigned int h = static_cast<unsigned int>(seed ^ i ^ j ^ k) * 0x27d4eb2du;
     int hash = static_cast<int>(h);
     hash ^= hash >> 15;
@@ -36,7 +36,7 @@ __device__ __forceinline__ float gradient(int seed, int i, int j, int k,
     return x * gradients3d[hash] + y * gradients3d[hash | 1] + z * gradients3d[hash | 2];
 }
 
-__device__ float open_simplex_2_3d(float x, float y, float z, int seed, cudaStream_t stream) {
+__device__ float open_simplex_2_3d(float x, float y, float z, int seed) {
     constexpr int prime_x = 501125321;
     constexpr int prime_y = 1136930381;
     constexpr int prime_z = 1720413743;
@@ -183,8 +183,9 @@ __global__ void compact_tensor_noise_kernel(const float* padded, float* output,
 void launchSimplexNoise(float* output, std::size_t width, std::size_t height,
                         float sample_time, float frequency, int seed, cudaStream_t stream) {
     constexpr int threads = 256;
-    simplex_noise_kernel<<<(width * height + threads - 1) / threads, threads>>>(
-        output, width, height, sample_time, frequency, seed);
+    simplex_noise_kernel<<<(width * height + threads - 1) / threads,
+                       threads, 0, stream>>>(
+    output, width, height, sample_time, frequency, seed);
 }
 
 void launchTensorBasisNoise(__half* basis_x, __half* basis_y, float* padded_output,
