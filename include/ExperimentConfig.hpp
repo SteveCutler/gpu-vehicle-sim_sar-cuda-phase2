@@ -38,6 +38,7 @@ struct ExperimentConfig {
     NoiseMode noise = NoiseMode::Cpu;
     bool use_graph = false;
     bool use_noise_stream = false;
+    bool use_gpu_waypoints = false;
 };
 
 ExperimentConfig loadExperimentConfig(const std::string& path);

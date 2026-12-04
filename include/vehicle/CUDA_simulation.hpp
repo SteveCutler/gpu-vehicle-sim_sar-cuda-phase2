@@ -186,6 +186,7 @@ private:
     //WAYPOINT DEVICES
     float* d_waypoints_x = nullptr;
     float* d_waypoints_y = nullptr;
+    float* d_waypoint_pairs_ = nullptr;
     float* d_vehicle_paths_x = nullptr;
     float* d_vehicle_paths_y = nullptr;
     unsigned int* d_occupancy_map = nullptr;

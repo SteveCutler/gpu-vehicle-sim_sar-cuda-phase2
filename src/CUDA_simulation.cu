@@ -312,6 +312,56 @@ __global__ void path_occupancy_kernel(
 
 };
 
+// One block per forecast horizon. A tie selects the lowest cell index,
+// matching find_waypoints()'s strict > comparison and its all-zero fallback.
+__global__ void select_waypoints_kernel(
+    const unsigned int* occupancy, std::size_t cell_count,
+    std::size_t width, std::size_t height, std::size_t cell_size,
+    float* waypoint_x, float* waypoint_y, float* waypoint_pairs)
+{
+    constexpr unsigned int threads = 128;
+    __shared__ unsigned int counts[threads];
+    __shared__ std::size_t cells[threads];
+
+    const unsigned int tid = threadIdx.x;
+    const std::size_t map = blockIdx.x;
+    unsigned int best_count = 0;
+    std::size_t best_cell = 0;
+
+    for (std::size_t cell = tid; cell < cell_count; cell += blockDim.x) {
+        const unsigned int count = occupancy[map * cell_count + cell];
+        if (count > best_count || (count == best_count && cell < best_cell)) {
+            best_count = count;
+            best_cell = cell;
+        }
+    }
+    counts[tid] = best_count;
+    cells[tid] = best_cell;
+    __syncthreads();
+
+    for (unsigned int half = threads / 2; half != 0; half >>= 1) {
+        if (tid < half &&
+            (counts[tid + half] > counts[tid] ||
+             (counts[tid + half] == counts[tid] && cells[tid + half] < cells[tid]))) {
+            counts[tid] = counts[tid + half];
+            cells[tid] = cells[tid + half];
+        }
+        __syncthreads();
+    }
+
+    if (tid == 0) {
+        const std::size_t cols = width / cell_size;
+        const std::size_t col = cells[0] % cols;
+        const std::size_t row = cells[0] / cols;
+        const float x = (static_cast<float>(col) + 0.5f) * cell_size;
+        const float y = height - (static_cast<float>(row) + 0.5f) * cell_size;
+        waypoint_x[map] = x;
+        waypoint_y[map] = y;
+        waypoint_pairs[2 * map] = x;
+        waypoint_pairs[2 * map + 1] = y;
+    }
+}
+
 
 __global__ void occupancy_kernel(
     const PredictionParticle* particles,
@@ -1397,6 +1447,10 @@ void CUDA_simulation::init_simulation(
         this->planner_.wayPoints.resize(this->candidate_waypoints_);
         CUDA_CHECK(cudaMalloc(&this->d_waypoints_x, (this->candidate_waypoints_-1)*sizeof(float)));
         CUDA_CHECK(cudaMalloc(&this->d_waypoints_y, (this->candidate_waypoints_-1)*sizeof(float)));
+        if (config_.use_gpu_waypoints) {
+            CUDA_CHECK(cudaMalloc(&d_waypoint_pairs_,
+                                  2 * (candidate_waypoints_ - 1) * sizeof(float)));
+        }
         CUDA_CHECK(cudaMalloc(&this->d_best_wp, (this->v_count_ * sizeof(unsigned int))));
         path_scores.resize(v_count_ * candidate_waypoints_);
         CUDA_CHECK(cudaMalloc(&this->d_path_scores, this->candidate_waypoints_ * this->v_count_ * sizeof(unsigned int)));
@@ -1672,7 +1726,9 @@ void CUDA_simulation::calc_occ_maps(
     std::size_t p_count){
 
         //create two empty occupancy grids to pass in
-        std::fill(occupancy_maps_.begin(), occupancy_maps_.end(), 0u);
+        if (!config_.use_gpu_waypoints) {
+            std::fill(occupancy_maps_.begin(), occupancy_maps_.end(), 0u);
+        }
 
         std::size_t map_bytes = 
             this->cell_count_ * (this->candidate_waypoints_ - 1) * sizeof(unsigned int);
@@ -1698,11 +1754,12 @@ void CUDA_simulation::calc_occ_maps(
     CUDA_CHECK(cudaGetLastError());
             
             //transfer waypoints back to host
-            CUDA_CHECK(cudaMemcpy(this->occupancy_maps_.data(),
-            this->d_occupancy_maps_,
-            map_bytes, 
-            cudaMemcpyDeviceToHost
-            ));
+            if (!config_.use_gpu_waypoints) {
+                nvtxRangePushA("planning_occupancy_readback");
+                CUDA_CHECK(cudaMemcpy(this->occupancy_maps_.data(),
+                    this->d_occupancy_maps_, map_bytes, cudaMemcpyDeviceToHost));
+                nvtxRangePop();
+            }
 
         }
 
@@ -1723,6 +1780,25 @@ std::pair<float,float> CUDA_simulation::convert_cell(std::size_t cell){
 
 
 void CUDA_simulation::find_waypoints(){
+    if (config_.use_gpu_waypoints) {
+        constexpr int threads = 128;
+        const std::size_t count = candidate_waypoints_ - 1;
+        select_waypoints_kernel<<<count, threads>>>(
+            d_occupancy_maps_, cell_count_, env_.m_width, env_.m_height,
+            cell_size_, d_waypoints_x, d_waypoints_y, d_waypoint_pairs_);
+        CUDA_CHECK(cudaGetLastError());
+
+        std::vector<float> pairs(2 * count);
+        nvtxRangePushA("planning_waypoint_readback");
+        CUDA_CHECK(cudaMemcpy(pairs.data(), d_waypoint_pairs_,
+                              pairs.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        nvtxRangePop();
+
+        for (std::size_t wp = 0; wp < count; ++wp) {
+            planner_.wayPoints[wp + 1] = {pairs[2 * wp], pairs[2 * wp + 1]};
+        }
+        return;
+    }
 
     for(int wp = 0; wp <= 1; wp++){
 
@@ -1754,22 +1830,24 @@ void CUDA_simulation::calc_paths(
     // CPU goal checks may have changed candidate zero after the last download.
     HtD_vehicles(vehicles);
 
-    //reset hit maps to 0
-    std::size_t hit_bytes = this->v_count_ * this->candidate_waypoints_ * p_count * sizeof(unsigned char);
-    CUDA_CHECK(cudaMemset(d_hit_map, 0, hit_bytes));
-
-    //waypoint component vectors (-1 because the first is the current, should resize original array to simplify this math)
-    std::vector<float> wp_x(this->candidate_waypoints_-1);
-    std::vector<float> wp_y(this->candidate_waypoints_-1);
-
-    //move candidate waypoints into devices
-    for(int i = 1; i < this->candidate_waypoints_; i++){
-        wp_x[i-1] = this->planner_.wayPoints[i].first;
-        wp_y[i-1] = this->planner_.wayPoints[i].second;
+    // Fused and packed scoring do not read the byte hit map.
+    if (config_.hits == HitMode::Bytes) {
+        const std::size_t hit_bytes = v_count_ * candidate_waypoints_ * p_count * sizeof(unsigned char);
+        CUDA_CHECK(cudaMemset(d_hit_map, 0, hit_bytes));
     }
 
-    CUDA_CHECK(cudaMemcpy(this->d_waypoints_x, wp_x.data(), wp_x.size()*sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(this->d_waypoints_y, wp_y.data(), wp_y.size()*sizeof(float), cudaMemcpyHostToDevice));
+    if (!config_.use_gpu_waypoints) {
+        // Candidate zero is the current goal; upload the other candidates.
+        std::vector<float> wp_x(candidate_waypoints_ - 1);
+        std::vector<float> wp_y(candidate_waypoints_ - 1);
+        for (std::size_t i = 1; i < candidate_waypoints_; ++i) {
+            wp_x[i-1] = planner_.wayPoints[i].first;
+            wp_y[i-1] = planner_.wayPoints[i].second;
+        }
+
+        CUDA_CHECK(cudaMemcpy(d_waypoints_x, wp_x.data(), wp_x.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_waypoints_y, wp_y.data(), wp_y.size() * sizeof(float), cudaMemcpyHostToDevice));
+    }
 
     std::size_t threads = 256;
     std::size_t blocks = (v_count_ * candidate_waypoints_ + threads - 1) / threads;
@@ -1815,14 +1893,16 @@ void CUDA_simulation::path_hits_repeated(vehicleBatch& vehicles){
     if(p_count == 0 || v_count_ == 0) return;
 
     HtD_vehicles(vehicles);
-    std::vector<float> wp_x(candidate_waypoints_ - 1);
-    std::vector<float> wp_y(candidate_waypoints_ - 1);
-    for(std::size_t i = 1; i < candidate_waypoints_; ++i){
-        wp_x[i - 1] = planner_.wayPoints[i].first;
-        wp_y[i - 1] = planner_.wayPoints[i].second;
+    if (!config_.use_gpu_waypoints) {
+        std::vector<float> wp_x(candidate_waypoints_ - 1);
+        std::vector<float> wp_y(candidate_waypoints_ - 1);
+        for(std::size_t i = 1; i < candidate_waypoints_; ++i){
+            wp_x[i - 1] = planner_.wayPoints[i].first;
+            wp_y[i - 1] = planner_.wayPoints[i].second;
+        }
+        CUDA_CHECK(cudaMemcpy(d_waypoints_x, wp_x.data(), wp_x.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_waypoints_y, wp_y.data(), wp_y.size() * sizeof(float), cudaMemcpyHostToDevice));
     }
-    CUDA_CHECK(cudaMemcpy(d_waypoints_x, wp_x.data(), wp_x.size() * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_waypoints_y, wp_y.data(), wp_y.size() * sizeof(float), cudaMemcpyHostToDevice));
 
     std::size_t threads = 256;
     std::size_t blocks = (p_count + threads - 1) / threads;
@@ -2014,11 +2094,13 @@ void CUDA_simulation::hit_score_fused(vehicleBatch& vehicles){
     CUDA_CHECK(cudaGetLastError());
 
     //path totals are in d_path_scores
+    nvtxRangePushA("planning_score_readback");
     CUDA_CHECK(cudaMemcpy(
         this->path_scores.data(),
         d_path_scores,
         blocks*sizeof(unsigned int),
         cudaMemcpyDeviceToHost));
+    nvtxRangePop();
 
         //loop over every vehicle path count,
         for(int v = 0; v<v_count_; v++){
@@ -2401,27 +2483,38 @@ std::size_t CUDA_simulation::runCudaSimulation(
             //Waypoint Recalculation -> break into 4 seperate operations 
 
             //particle horizon forecast
+            nvtxRangePushA("planning_forecast");
             calc_p_horizon(this->planner_.horizon_);
+            nvtxRangePop();
 
             //build midpoint/endpoint occupancy maps and return candidate paths
 
 
+            nvtxRangePushA("planning_occupancy_selection");
             calc_occ_maps( 
                 this->planner_.horizon_, 
                 this->p_map_.particles_.size()
             );
 
             find_waypoints();
+            nvtxRangePop();
 
             if(config_.planner == PlannerMode::RepeatedRollout){
                 if(config_.hits != HitMode::Bytes){
                     throw std::runtime_error("Repeated rollout requires hits=bytes");
                 }
+                nvtxRangePushA("planning_repeated_rollout_hits");
                 path_hits_repeated(vehicles);
+                nvtxRangePop();
+                nvtxRangePushA("planning_hit_score_readback");
                 score_paths(vehicles);
+                nvtxRangePop();
             }else{
+                nvtxRangePushA("planning_path_rollout");
                 calc_paths(vehicles, planner_.horizon_, p_map_.particles_.size());
+                nvtxRangePop();
 
+                nvtxRangePushA("planning_hit_score_readback");
                 switch (config_.hits) {
                     case HitMode::Bytes:
                         path_hits();
@@ -2437,6 +2530,7 @@ std::size_t CUDA_simulation::runCudaSimulation(
                         hit_score_fused(vehicles);
                         break;
                 }
+                nvtxRangePop();
             }
             
             nvtxRangePop();
@@ -2566,6 +2660,7 @@ CUDA_simulation::~CUDA_simulation(){
     cudaFree(d_occupancy_map);
     cudaFree(d_waypoints_x);
     cudaFree(d_waypoints_y);
+    cudaFree(d_waypoint_pairs_);
     cudaFree(d_best_wp);
     cudaFree(d_path_scores);
     cudaFree(d_packed_hits);
