@@ -99,7 +99,17 @@ ExperimentConfig loadExperimentConfig(const std::string& path) {
                 throw std::runtime_error("use_graph must be true or false");
             }
 
-        } else if (key == "hits") {
+        }
+         else if (key == "use_noise_stream") {
+            if (value == "true") {
+                config.use_noise_stream = true;
+            } else if (value == "false") {
+                config.use_noise_stream = false;
+            } else {
+                throw std::runtime_error("use_noise_stream must be true or false");
+            }
+        }
+            else if (key == "hits") {
             if (value == "bytes") {
                 config.hits = HitMode::Bytes;
             } else if (value == "packed") {

@@ -1,5 +1,5 @@
 #include "fluid/NoiseCuda.hpp"
-
+#include <cuda_runtime.h>
 #include <mma.h>
 #include <cuda_runtime.h>
 
@@ -28,7 +28,7 @@ __device__ __constant__ float gradients3d[256] = {
 };
 
 __device__ __forceinline__ float gradient(int seed, int i, int j, int k,
-                                           float x, float y, float z) {
+                                           float x, float y, float z, cudaStream_t stream) {
     unsigned int h = static_cast<unsigned int>(seed ^ i ^ j ^ k) * 0x27d4eb2du;
     int hash = static_cast<int>(h);
     hash ^= hash >> 15;
@@ -36,7 +36,7 @@ __device__ __forceinline__ float gradient(int seed, int i, int j, int k,
     return x * gradients3d[hash] + y * gradients3d[hash | 1] + z * gradients3d[hash | 2];
 }
 
-__device__ float open_simplex_2_3d(float x, float y, float z, int seed) {
+__device__ float open_simplex_2_3d(float x, float y, float z, int seed, cudaStream_t stream) {
     constexpr int prime_x = 501125321;
     constexpr int prime_y = 1136930381;
     constexpr int prime_z = 1720413743;
@@ -181,7 +181,7 @@ __global__ void compact_tensor_noise_kernel(const float* padded, float* output,
 } // namespace
 
 void launchSimplexNoise(float* output, std::size_t width, std::size_t height,
-                        float sample_time, float frequency, int seed) {
+                        float sample_time, float frequency, int seed, cudaStream_t stream) {
     constexpr int threads = 256;
     simplex_noise_kernel<<<(width * height + threads - 1) / threads, threads>>>(
         output, width, height, sample_time, frequency, seed);
@@ -190,15 +190,15 @@ void launchSimplexNoise(float* output, std::size_t width, std::size_t height,
 void launchTensorBasisNoise(__half* basis_x, __half* basis_y, float* padded_output,
                             float* output, std::size_t width, std::size_t height,
                             std::size_t padded_width, std::size_t padded_height,
-                            float sample_time, int seed) {
+                            float sample_time, int seed, cudaStream_t stream) {
     constexpr int threads = 256;
-    tensor_basis_row_kernel<<<(padded_height * 16 + threads - 1) / threads, threads>>>(
+    tensor_basis_row_kernel<<<(padded_height * 16 + threads - 1) / threads, threads, 0, stream>>>(
         basis_x, padded_height, sample_time, seed);
-    tensor_basis_column_kernel<<<(padded_width * 16 + threads - 1) / threads, threads>>>(
+    tensor_basis_column_kernel<<<(padded_width * 16 + threads - 1) / threads, threads, 0, stream>>>(
         basis_y, padded_width, sample_time, seed);
     // One warp per 16x16 output tile, K=16.
-    tensor_noise_matmul_kernel<<<dim3(padded_width / 16, padded_height / 16), 32>>>(
+    tensor_noise_matmul_kernel<<<dim3(padded_width / 16, padded_height / 16), 32, 0, stream>>>(
         basis_x, basis_y, padded_output, padded_width);
-    compact_tensor_noise_kernel<<<(width * height + threads - 1) / threads, threads>>>(
+    compact_tensor_noise_kernel<<<(width * height + threads - 1) / threads, threads, 0, stream>>>(
         padded_output, output, width, height, padded_width);
 }

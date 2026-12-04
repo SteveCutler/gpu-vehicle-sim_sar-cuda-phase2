@@ -842,7 +842,7 @@ void CUDA_simulation::project_step_global_graph() {
     std::swap(d_pressure_, d_pressure_prev_);
 }
 
-void CUDA_simulation::calc_noise(float dt) {
+void CUDA_simulation::calc_noise(float dt, cudaStream_t stream) {
     FluidGrid &fluid = env_.fluid_grid;
     if (config_.noise == NoiseMode::Cpu) {
         nvtxRangePushA("noise_cpu");
@@ -860,13 +860,13 @@ void CUDA_simulation::calc_noise(float dt) {
     if (config_.noise == NoiseMode::GpuSimplex) {
         nvtxRangePushA("noise_gpu_simplex");
         launchSimplexNoise(d_noise_, env_.m_width, env_.m_height, fluid.m_elapsed,
-                           fluid.m_noise_freq, fluid.m_seed);
+                           fluid.m_noise_freq, fluid.m_seed, stream);
     } else {
         nvtxRangePushA("noise_tensor_basis");
         launchTensorBasisNoise(d_noise_basis_x_, d_noise_basis_y_, d_noise_tensor_padded_,
                                d_noise_, env_.m_width, env_.m_height,
                                noise_padded_width_, noise_padded_height_,
-                               fluid.m_elapsed, fluid.m_seed);
+                               fluid.m_elapsed, fluid.m_seed, stream);
     }
     FLUID_CHECK(cudaGetLastError());
     nvtxRangePop();
@@ -1115,10 +1115,16 @@ void CUDA_simulation::advect_decay(float dt, const float *source, float *dest) {
 void CUDA_simulation::step_fluid(float dt) {
     nvtxRangePushA("fluid_step");
     FluidGrid &fluid = env_.fluid_grid;
-    fluid.m_elapsed += dt;
 
-    // Same order as FluidGrid::update(). Kernels use the default stream.
-    calc_noise(dt);
+    //noise stream if enabled
+    
+    if (config_.use_noise_stream && config_.noise != NoiseMode::Cpu) {
+        FLUID_CHECK(cudaStreamWaitEvent(0, noise_ready_, 0));
+    } else {
+        fluid.m_elapsed += dt;
+        calc_noise(dt);
+    }
+
     calc_vel(dt);
 
     swap_vel();

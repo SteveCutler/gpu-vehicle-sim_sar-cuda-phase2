@@ -37,6 +37,7 @@ struct ExperimentConfig {
     HitMode hits = HitMode::Bytes;
     NoiseMode noise = NoiseMode::Cpu;
     bool use_graph = false;
+    bool use_noise_stream = false;
 };
 
 ExperimentConfig loadExperimentConfig(const std::string& path);

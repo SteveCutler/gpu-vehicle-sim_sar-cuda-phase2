@@ -1366,6 +1366,16 @@ void CUDA_simulation::init_simulation(
         // Initialize all fluid fields once, before the first kernel reads them.
         HtD_fluid();
 
+        //config noise stream
+        if (config_.use_noise_stream && config_.noise != NoiseMode::Cpu) {
+            CUDA_CHECK(cudaStreamCreateWithFlags(
+                &noise_stream_, cudaStreamNonBlocking
+            ));
+            CUDA_CHECK(cudaEventCreateWithFlags(
+                &noise_ready_, cudaEventDisableTiming
+            ));
+        }
+
         //init diffusion graph
         if (config_.use_graph){
             init_diffusion_graph();
@@ -2371,6 +2381,16 @@ std::size_t CUDA_simulation::runCudaSimulation(
                 break;
             }
 
+            //noise stream if enabled
+            if (config_.use_noise_stream && config_.noise != NoiseMode::Cpu) {
+                auto& fluid = env_.fluid_grid;
+
+            
+                fluid.m_elapsed += dt_;
+                calc_noise(dt_, noise_stream_); 
+                CUDA_CHECK(cudaEventRecord(noise_ready_, noise_stream_));
+            }
+
 
         //once every 50 steps create particle forecast to be used for waypoint calculation
 
@@ -2450,6 +2470,16 @@ std::size_t CUDA_simulation::runCudaSimulation(
 };
 
 CUDA_simulation::~CUDA_simulation(){
+
+    if (noise_stream_) {
+        cudaStreamSynchronize(noise_stream_);
+    }
+    if (noise_ready_) {
+        cudaEventDestroy(noise_ready_);
+    }
+    if (noise_stream_) {
+        cudaStreamDestroy(noise_stream_);
+    }
 
     if (pressure_stream_) {
         cudaStreamSynchronize(pressure_stream_);

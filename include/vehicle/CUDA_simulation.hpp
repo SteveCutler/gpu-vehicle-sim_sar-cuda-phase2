@@ -70,7 +70,10 @@ public:
     void HtD_fluid();
     void DtH_fluid();
     void DtH_fluid_export();
-    void calc_noise(float dt);
+    void calc_noise(float dt, cudaStream_t stream = 0);
+    cudaStream_t noise_stream_ = nullptr;
+    cudaEvent_t noise_ready_ = nullptr;
+    
     void calc_vel(float dt);
     void advect_vel(float dt);
     void diffuse_vel(float dt);
