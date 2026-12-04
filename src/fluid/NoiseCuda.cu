@@ -169,6 +169,25 @@ __global__ void tensor_noise_matmul_kernel(const __half* a, const __half* b,
 #endif
 }
 
+// Reference for the same A[height,16] * B[16,width] product as the WMMA path.
+// Inputs stay FP16 and the 16 products accumulate in FP32 on CUDA cores.
+__global__ void cuda_noise_matmul_kernel(const __half* a, const __half* b,
+                                          float* output, std::size_t padded_width,
+                                          std::size_t padded_height) {
+    const std::size_t id = blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= padded_width * padded_height) return;
+    const std::size_t row = id / padded_width;
+    const std::size_t col = id % padded_width;
+
+    float sum = 0.0f;
+#pragma unroll
+    for (int k = 0; k < 16; ++k) {
+        sum = fmaf(__half2float(a[row * 16 + k]),
+                   __half2float(b[k * padded_width + col]), sum);
+    }
+    output[id] = sum;
+}
+
 __global__ void compact_tensor_noise_kernel(const float* padded, float* output,
                                               std::size_t width, std::size_t height,
                                               std::size_t padded_width) {
@@ -188,18 +207,42 @@ void launchSimplexNoise(float* output, std::size_t width, std::size_t height,
     output, width, height, sample_time, frequency, seed);
 }
 
-void launchTensorBasisNoise(__half* basis_x, __half* basis_y, float* padded_output,
-                            float* output, std::size_t width, std::size_t height,
-                            std::size_t padded_width, std::size_t padded_height,
-                            float sample_time, int seed, cudaStream_t stream) {
+void launchBasisNoise(__half* basis_x, __half* basis_y, float* padded_output,
+                      float* output, std::size_t width, std::size_t height,
+                      std::size_t padded_width, std::size_t padded_height,
+                      float sample_time, int seed, bool use_tensor_cores,
+                      cudaStream_t stream) {
     constexpr int threads = 256;
     tensor_basis_row_kernel<<<(padded_height * 16 + threads - 1) / threads, threads, 0, stream>>>(
         basis_x, padded_height, sample_time, seed);
     tensor_basis_column_kernel<<<(padded_width * 16 + threads - 1) / threads, threads, 0, stream>>>(
         basis_y, padded_width, sample_time, seed);
-    // One warp per 16x16 output tile, K=16.
-    tensor_noise_matmul_kernel<<<dim3(padded_width / 16, padded_height / 16), 32, 0, stream>>>(
-        basis_x, basis_y, padded_output, padded_width);
+    if (use_tensor_cores) {
+        // One warp per 16x16 output tile, K=16.
+        tensor_noise_matmul_kernel<<<dim3(padded_width / 16, padded_height / 16), 32, 0, stream>>>(
+            basis_x, basis_y, padded_output, padded_width);
+    } else {
+        cuda_noise_matmul_kernel<<<
+            (padded_width * padded_height + threads - 1) / threads,
+            threads, 0, stream>>>(basis_x, basis_y, padded_output,
+                                  padded_width, padded_height);
+    }
     compact_tensor_noise_kernel<<<(width * height + threads - 1) / threads, threads, 0, stream>>>(
         padded_output, output, width, height, padded_width);
+}
+
+void launchTensorBasisNoise(__half* basis_x, __half* basis_y, float* padded_output,
+                            float* output, std::size_t width, std::size_t height,
+                            std::size_t padded_width, std::size_t padded_height,
+                            float sample_time, int seed, cudaStream_t stream) {
+    launchBasisNoise(basis_x, basis_y, padded_output, output, width, height,
+                     padded_width, padded_height, sample_time, seed, true, stream);
+}
+
+void launchCudaBasisNoise(__half* basis_x, __half* basis_y, float* padded_output,
+                          float* output, std::size_t width, std::size_t height,
+                          std::size_t padded_width, std::size_t padded_height,
+                          float sample_time, int seed, cudaStream_t stream) {
+    launchBasisNoise(basis_x, basis_y, padded_output, output, width, height,
+                     padded_width, padded_height, sample_time, seed, false, stream);
 }

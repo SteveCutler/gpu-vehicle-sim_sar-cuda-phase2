@@ -47,15 +47,26 @@ int main() {
     if (max_error > 0.005f) throw std::runtime_error("GPU OpenSimplex2 differs from CPU");
 
     float rms = 0.0f, change = 0.0f;
+    std::vector<float> cuda_basis_values(width * height);
+    float max_basis_difference = 0.0f;
     for (float time : {0.2f, 20.0f}) {
         launchTensorBasisNoise(rows, columns, padded, field, width, height,
                                padded_width, padded_height, time, seed);
         check(cudaGetLastError());
         check(cudaMemcpy(values.data(), field, bytes, cudaMemcpyDeviceToHost));
+
+        launchCudaBasisNoise(rows, columns, padded, field, width, height,
+                             padded_width, padded_height, time, seed);
+        check(cudaGetLastError());
+        check(cudaMemcpy(cuda_basis_values.data(), field, bytes, cudaMemcpyDeviceToHost));
         for (std::size_t i = 0; i < values.size(); ++i) {
             const float v = values[i];
             if (!std::isfinite(v) || v < -1.0f || v > 1.0f)
                 throw std::runtime_error("Tensor noise out of range");
+            if (!std::isfinite(cuda_basis_values[i]))
+                throw std::runtime_error("CUDA-core basis noise is nonfinite");
+            max_basis_difference = std::max(max_basis_difference,
+                                           std::abs(v - cuda_basis_values[i]));
             rms += v * v;
             if (time > 1.0f) change += std::abs(v - previous[i]);
         }
@@ -64,6 +75,10 @@ int main() {
     rms = std::sqrt(rms / (2 * values.size()));
     std::cout << "Tensor field RMS: " << rms << ", mean absolute temporal change: "
               << change / values.size() << '\n';
+    std::cout << "WMMA vs CUDA-core basis max absolute difference: "
+              << max_basis_difference << '\n';
+    if (max_basis_difference > 0.001f)
+        throw std::runtime_error("Tensor and CUDA-core basis fields differ");
     if (rms < 0.01f || change / values.size() < 0.01f)
         throw std::runtime_error("Tensor noise is constant or nearly zero");
 

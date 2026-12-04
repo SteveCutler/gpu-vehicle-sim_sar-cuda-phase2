@@ -1376,13 +1376,16 @@ void CUDA_simulation::init_simulation(
         
         //allocate memory to devices for fluid fields
         CUDA_CHECK(cudaMalloc(&this->d_noise_, fluidBytes));
-        if (config_.noise == NoiseMode::TensorBasis) {
-            cudaDeviceProp device{};
-            int current_device = 0;
-            CUDA_CHECK(cudaGetDevice(&current_device));
-            CUDA_CHECK(cudaGetDeviceProperties(&device, current_device));
-            if (device.major < 7) {
-                throw std::runtime_error("tensor_basis noise requires Tensor Cores (SM 70+)");
+        if (config_.noise == NoiseMode::TensorBasis ||
+            config_.noise == NoiseMode::TensorBasisCuda) {
+            if (config_.noise == NoiseMode::TensorBasis) {
+                cudaDeviceProp device{};
+                int current_device = 0;
+                CUDA_CHECK(cudaGetDevice(&current_device));
+                CUDA_CHECK(cudaGetDeviceProperties(&device, current_device));
+                if (device.major < 7) {
+                    throw std::runtime_error("tensor_basis noise requires Tensor Cores (SM 70+)");
+                }
             }
             noise_padded_width_ = (env_.m_width + 15) / 16 * 16;
             noise_padded_height_ = (env_.m_height + 15) / 16 * 16;

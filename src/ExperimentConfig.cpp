@@ -153,6 +153,8 @@ ExperimentConfig loadExperimentConfig(const std::string& path) {
                 config.noise = NoiseMode::GpuSimplex;
             } else if (value == "tensor_basis") {
                 config.noise = NoiseMode::TensorBasis;
+            } else if (value == "tensor_basis_cuda") {
+                config.noise = NoiseMode::TensorBasisCuda;
             } else {
                 throw std::runtime_error("Unknown noise mode: " + value);
             }

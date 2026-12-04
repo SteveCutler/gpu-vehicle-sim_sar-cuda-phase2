@@ -920,12 +920,18 @@ void CUDA_simulation::calc_noise(float dt, cudaStream_t stream) {
         nvtxRangePushA("noise_gpu_simplex");
         launchSimplexNoise(d_noise_, env_.m_width, env_.m_height, fluid.m_elapsed,
                            fluid.m_noise_freq, fluid.m_seed, stream);
-    } else {
+    } else if (config_.noise == NoiseMode::TensorBasis) {
         nvtxRangePushA("noise_tensor_basis");
         launchTensorBasisNoise(d_noise_basis_x_, d_noise_basis_y_, d_noise_tensor_padded_,
                                d_noise_, env_.m_width, env_.m_height,
                                noise_padded_width_, noise_padded_height_,
                                fluid.m_elapsed, fluid.m_seed, stream);
+    } else {
+        nvtxRangePushA("noise_tensor_basis_cuda");
+        launchCudaBasisNoise(d_noise_basis_x_, d_noise_basis_y_, d_noise_tensor_padded_,
+                             d_noise_, env_.m_width, env_.m_height,
+                             noise_padded_width_, noise_padded_height_,
+                             fluid.m_elapsed, fluid.m_seed, stream);
     }
     FLUID_CHECK(cudaGetLastError());
     nvtxRangePop();

@@ -27,7 +27,8 @@ enum class HitMode {
 enum class NoiseMode {
     Cpu,
     GpuSimplex,
-    TensorBasis
+    TensorBasis,
+    TensorBasisCuda
 };
 
 struct ExperimentConfig {
